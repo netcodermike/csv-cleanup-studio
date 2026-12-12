@@ -1,8 +1,168 @@
-using System.IO;using System.Text;using System.Text.Json;using System.Data;using System.Windows;using System.Windows.Controls;using Microsoft.VisualBasic.FileIO;
-class Program{
- static List<string[]> Parse(string text){using var p=new TextFieldParser(new StringReader(text)){TextFieldType=FieldType.Delimited,HasFieldsEnclosedInQuotes=true,TrimWhiteSpace=false};p.SetDelimiters(",");var rows=new List<string[]>();while(!p.EndOfData){var row=p.ReadFields()!;if(row.Length>100||rows.Count>=20000)throw new IOException("Limits: 100 columns, 20,000 rows");rows.Add(row);}return rows;}
- static List<string[]> Clean(List<string[]>rows)=>rows.Select(r=>r.Select(s=>s.Trim()).ToArray()).Where(r=>r.Any(s=>s.Length>0)).DistinctBy(r=>JsonSerializer.Serialize(r)).ToList();
- static string Encode(List<string[]>rows,bool safe)=>string.Join("\r\n",rows.Select(r=>string.Join(",",r.Select(v=>{var s=safe&&v.TrimStart().StartsWithAnyFormula()?"'"+v:v;return s.IndexOfAny(new[]{',','"','\r','\n'})>=0?"\""+s.Replace("\"","\"\"")+"\"":s;}))))+"\r\n";
- [STAThread]static int Main(string[]args){if(args.Contains("--self-test")){var sampleRows=Parse("a,\"b,c\"\r\nx,\"two\nlines\"\r\n");if(sampleRows[0][1]!="b,c"||Parse(Encode(sampleRows,false))[1][1]!="two\nlines")return 1;if(Clean(new(){new[]{" a ","b"},new[]{"a","b"},new[]{" ",""}}).Count!=1)return 1;return 0;}var app=new Application();var w=new Window{Title="CSV Cleanup Studio",Width=1100,Height=700};var root=new DockPanel{Margin=new Thickness(16)};w.Content=root;var bar=new StackPanel{Orientation=Orientation.Horizontal};DockPanel.SetDock(bar,Dock.Top);root.Children.Add(bar);var path=new TextBox{Width=400,Margin=new Thickness(4)};bar.Children.Add(path);var safe=new CheckBox{Content="Spreadsheet-safe export",IsChecked=true,Margin=new Thickness(8)};bar.Children.Add(safe);var status=new TextBlock{Margin=new Thickness(8)};DockPanel.SetDock(status,Dock.Bottom);root.Children.Add(status);var grid=new DataGrid{IsReadOnly=true,AutoGenerateColumns=true};root.Children.Add(grid);var rows=new List<string[]>();void Draw(){var table=new DataTable();int width=rows.Select(r=>r.Length).DefaultIfEmpty(0).Max();for(int c=0;c<width;c++)table.Columns.Add("Column "+(c+1));foreach(var row in rows){var values=new object[width];for(int c=0;c<width;c++)values[c]=c<row.Length?row[c]:"";table.Rows.Add(values);}grid.ItemsSource=table.DefaultView;status.Text=$"{rows.Count} rows · {width} columns · {rows.Sum(r=>r.Count(string.IsNullOrWhiteSpace))} blank cells";}void Button(string name,Action fn){var b=new Button{Content=name,Padding=new Thickness(8),Margin=new Thickness(4)};bar.Children.Add(b);b.Click+=(_,_)=>{try{fn();Draw();}catch(Exception e)when(e is IOException or UnauthorizedAccessException or MalformedLineException or ArgumentException){MessageBox.Show(e.Message);}};}Button("Load",()=>{if(new FileInfo(path.Text).Length>2*1024*1024)throw new IOException("Limit: 2 MiB");rows=Parse(File.ReadAllText(path.Text));});Button("Trim / drop blank / deduplicate",()=>rows=Clean(rows));Button("Export CSV",()=>{var d=new Microsoft.Win32.SaveFileDialog{Filter="CSV|*.csv"};if(d.ShowDialog()==true)File.WriteAllText(d.FileName,Encode(rows,safe.IsChecked==true),new UTF8Encoding(false));});app.Run(w);return 0;}
+using System.Data;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using Microsoft.VisualBasic.FileIO;
+
+class Program
+{
+    static List<string[]> Parse(string text)
+    {
+        using var parser = new TextFieldParser(new StringReader(text))
+        {
+            TextFieldType = FieldType.Delimited,
+            HasFieldsEnclosedInQuotes = true,
+            TrimWhiteSpace = false,
+        };
+        parser.SetDelimiters(",");
+        var rows = new List<string[]>();
+        while (!parser.EndOfData)
+        {
+            var row = parser.ReadFields()!;
+            if (row.Length > 100 || rows.Count >= 20000)
+                throw new IOException("Limits: 100 columns, 20,000 rows");
+            rows.Add(row);
+        }
+        return rows;
+    }
+
+    static List<string[]> Clean(List<string[]> rows) => rows
+        .Select(row => row.Select(cell => cell.Trim()).ToArray())
+        .Where(row => row.Any(cell => cell.Length > 0))
+        .DistinctBy(row => JsonSerializer.Serialize(row))
+        .ToList();
+
+    static string Encode(List<string[]> rows, bool safe)
+    {
+        if (rows.Count == 0) return "";
+        return string.Join("\r\n", rows.Select(row =>
+            string.Join(",", row.Select(value => Escape(value, safe, row.Length == 1))))) + "\r\n";
+    }
+
+    static string Escape(string value, bool safe, bool onlyCell)
+    {
+        string trimmed = value.TrimStart();
+        string escaped = safe && trimmed.Length > 0 && "=+-@".Contains(trimmed[0]) ? "'" + value : value;
+        // A bare blank line is skipped by TextFieldParser; quote a single blank field to retain the record.
+        return escaped.IndexOfAny([',', '"', '\r', '\n']) >= 0 || onlyCell && string.IsNullOrWhiteSpace(escaped)
+            ? "\"" + escaped.Replace("\"", "\"\"") + "\""
+            : escaped;
+    }
+
+    static int SelfTest()
+    {
+        var sample = Parse("a,\"b,c\"\r\nx,\"two\nlines\"\r\n");
+        var blank = Parse("\"\"\r\n\"  \"\r\n");
+        var roundTrip = Parse(Encode(blank, false));
+        if (sample[0][1] != "b,c" || Parse(Encode(sample, false))[1][1] != "two\nlines"
+            || roundTrip.Count != 2 || roundTrip[0][0] != "" || roundTrip[1][0] != "  "
+            || Encode([], false) != "" || Parse(Encode([[ "  =example" ]], true))[0][0] != "'  =example")
+            return 1;
+        return Clean([[" a ", "b"], ["a", "b"], [" ", ""]]).Count == 1 ? 0 : 1;
+    }
+
+    static Window CreateWindow()
+    {
+        var window = new Window { Title = "CSV Cleanup Studio", Width = 1100, Height = 700 };
+        var root = new DockPanel { Margin = new Thickness(16) };
+        window.Content = root;
+        var bar = new WrapPanel();
+        DockPanel.SetDock(bar, Dock.Top);
+        root.Children.Add(bar);
+        var path = new TextBox { Width = 360, Margin = new Thickness(4) };
+        AutomationProperties.SetName(path, "CSV file path");
+        bar.Children.Add(path);
+        var safe = new CheckBox { Content = "Spreadsheet-safe export", IsChecked = true, Margin = new Thickness(8) };
+        bar.Children.Add(safe);
+        var status = new TextBlock { Margin = new Thickness(8), TextWrapping = TextWrapping.Wrap };
+        DockPanel.SetDock(status, Dock.Bottom);
+        root.Children.Add(status);
+        var grid = new DataGrid { IsReadOnly = true, AutoGenerateColumns = true };
+        root.Children.Add(grid);
+        var rows = new List<string[]>();
+        List<string[]>? beforeCleanup = null;
+        Button? undo = null;
+
+        Button AddButton(string name, Action action)
+        {
+            var button = new Button { Content = name, Padding = new Thickness(8), Margin = new Thickness(4) };
+            button.Click += (_, _) =>
+            {
+                try { action(); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or MalformedLineException or ArgumentException)
+                {
+                    MessageBox.Show(window, error.Message);
+                }
+            };
+            bar.Children.Add(button);
+            return button;
+        }
+
+        AddButton("Load", () =>
+        {
+            if (new FileInfo(path.Text).Length > 2 * 1024 * 1024)
+                throw new IOException("Limit: 2 MiB");
+            rows = Parse(File.ReadAllText(path.Text));
+            beforeCleanup = null;
+            Draw();
+        });
+        AddButton("Trim / drop blank / deduplicate", () =>
+        {
+            var cleaned = Clean(rows);
+            bool changed = cleaned.Count != rows.Count || cleaned.Zip(rows).Any(pair => !pair.First.SequenceEqual(pair.Second));
+            if (!changed)
+            {
+                Draw("No cleanup was needed.");
+                return;
+            }
+            beforeCleanup = rows;
+            rows = cleaned;
+            Draw("Cleanup applied.");
+        });
+        undo = AddButton("Undo cleanup", () =>
+        {
+            if (beforeCleanup is null) return;
+            rows = beforeCleanup;
+            beforeCleanup = null;
+            Draw("Original rows restored.");
+        });
+        AddButton("Export CSV", () =>
+        {
+            var dialog = new Microsoft.Win32.SaveFileDialog { Filter = "CSV|*.csv" };
+            if (dialog.ShowDialog(window) == true)
+            {
+                File.WriteAllText(dialog.FileName, Encode(rows, safe.IsChecked == true), new UTF8Encoding(false));
+                Draw("Exported CSV.");
+            }
+        });
+
+        void Draw(string? details = null)
+        {
+            var table = new DataTable();
+            int width = rows.Select(row => row.Length).DefaultIfEmpty(0).Max();
+            for (int column = 0; column < width; column++)
+                table.Columns.Add("Column " + (column + 1));
+            foreach (var row in rows)
+                table.Rows.Add(row.Cast<object>().Concat(Enumerable.Repeat<object>("", width - row.Length)).ToArray());
+            grid.ItemsSource = table.DefaultView;
+            status.Text = $"{rows.Count} rows · {width} columns · {rows.Sum(row => row.Count(string.IsNullOrWhiteSpace))} blank cells"
+                + (details is null ? "" : $" · {details}");
+            if (undo is not null) undo.IsEnabled = beforeCleanup is not null;
+        }
+
+        Draw();
+        return window;
+    }
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        if (args.Contains("--self-test")) return SelfTest();
+        var app = new Application();
+        app.Run(CreateWindow());
+        return 0;
+    }
 }
-static class Formula{public static bool StartsWithAnyFormula(this string s)=>s.Length>0&&"=+-@".Contains(s[0]);}

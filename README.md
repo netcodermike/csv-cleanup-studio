@@ -12,7 +12,7 @@ First-release learning implementation, with explicit scope below. This is one in
 
 - Quoted/multiline CSV parsing
 - Column/blank-cell profile
-- One-click cleanup
+- One-click cleanup and undo
 - Optional spreadsheet-safe export
 
 ## Requirements
@@ -31,7 +31,7 @@ Commands run from the repository root. Lines marked for a particular operating s
 
 ## Example workflow
 
-Load a CSV containing padded duplicates, empty rows, quoted commas, and multiline fields. Apply cleanup, export to a new file, and inspect formula-safe behavior with a synthetic =example cell.
+Load a CSV containing padded duplicates, empty rows, quoted commas, and multiline fields. Apply cleanup, use **Undo cleanup** to compare with the loaded rows, then export to a new file. Inspect formula-safe behavior with a synthetic =example cell.
 
 ## Architecture, configuration, and data
 
@@ -51,7 +51,7 @@ See [validation record](docs/VALIDATION.md) for observed checks and their limits
 
 ## Limitations and next steps
 
-Comma/UTF-8-oriented import only, no delimiter detection, type inference, cell editing, undo, encoding selector, header semantics, formulas, or large-file streaming. The first CSV row remains data. Ragged rows display padded empty cells but exports preserve their original field counts. Safe mode intentionally alters formula-like strings. Cleanup is destructive in memory; reload to undo.
+Comma/UTF-8-oriented import only, no delimiter detection, type inference, cell editing, encoding selector, header semantics, formulas, or large-file streaming. The first CSV row remains data. Ragged rows display padded empty cells but exports preserve their original field counts. One-column blank records are quoted to distinguish them from blank lines. Safe mode intentionally alters formula-like strings. Undo restores the last cleanup before a new file is loaded.
 
 ## Troubleshooting
 
